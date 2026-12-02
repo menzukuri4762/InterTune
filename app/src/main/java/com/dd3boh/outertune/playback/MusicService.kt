@@ -1213,6 +1213,41 @@ class MusicService : MediaLibraryService(),
     /** The volume levelling applied to the song playing, as a linear factor: what the Signal path sheet shows. */
     val loudnessFactor: StateFlow<Float> get() = normalizeFactor
 
+    /** Cached loudnessDb per mediaId so track transitions apply normalization synchronously without waiting for Room. */
+    private val loudnessCache = java.util.concurrent.ConcurrentHashMap<String, Double>()
+
+    @Volatile
+    private var audioNormalizationEnabled = true
+
+    @Volatile
+    private var lastNormalizedMediaId: String? = null
+
+    @Volatile
+    private var lastNormalizedSetting: Boolean? = null
+
+    private fun applyVolumeOnMain() {
+        val normalize = normalizeFactor.value
+        val volume = heardVolume
+        val total = normalize * volume
+        gainProcessor.gain = total
+        exoPlayer.volume = AutomixVolume.playerVolume(
+            normalize, volume, sleepTimer.fadeFactor.value, proximityVolume.factor.value,
+            transitionFade.factor.value, automix?.stageNormalises?.value == true,
+        )
+    }
+
+    private fun preloadUpcomingLoudness() {
+        val nextIndex = activePlayer.nextMediaItemIndex
+        if (nextIndex == C.INDEX_UNSET) return
+        val nextId = runCatching { activePlayer.getMediaItemAt(nextIndex).mediaId }.getOrNull() ?: return
+        if (loudnessCache.containsKey(nextId)) return
+        offloadScope.launch {
+            database.readOrNull { formatLoudnessDb(nextId) }
+                ?.takeIf { it.isFinite() && it in -60.0..40.0 }
+                ?.let { loudnessCache[nextId] = it }
+        }
+    }
+
     /** Whether normalisation is on, for the raw audio cast from the phone, which reads it from its own threads. */
     @Volatile private var castNormalizeAudio = true
 
@@ -2436,10 +2471,32 @@ class MusicService : MediaLibraryService(),
             ) { formatAndLocal, normalizeAudio ->
                 formatAndLocal to normalizeAudio
             }.collectLatest(scope) { (formatAndLocal, normalizeAudio) ->
-                val (format, isLocal) = formatAndLocal
-                // The rule is in Normalization, which AutoMix also asks about the next song.
-                normalizeFactor.value = Normalization.factor(format?.loudnessDb, isLocal, normalizeAudio)
+                audioNormalizationEnabled = normalizeAudio
                 castNormalizeAudio = normalizeAudio
+                val (format, isLocal) = formatAndLocal
+                val mediaId = format?.id ?: currentMediaMetadata.value?.id
+                format?.loudnessDb
+                    ?.takeIf { it.isFinite() && it in -60.0..40.0 }
+                    ?.let { db -> if (mediaId != null) loudnessCache[mediaId] = db }
+
+                // Prevent sudden mid-song volume jumps if the format row is rewritten while the
+                // track is already playing (e.g. background download or stream re-resolve). Always
+                // apply immediately on song change or when the user toggles normalization.
+                val sameSongAndSetting = mediaId != null &&
+                    mediaId == lastNormalizedMediaId &&
+                    normalizeAudio == lastNormalizedSetting
+                if (sameSongAndSetting) {
+                    val pastOpening = withContext(Dispatchers.Main) {
+                        exoPlayer.currentPosition > MID_SONG_LOCK_MS
+                    }
+                    if (pastOpening) return@collectLatest
+                }
+
+                val effectiveDb = format?.loudnessDb ?: mediaId?.let { loudnessCache[it] }
+                // The rule is in Normalization, which AutoMix also asks about the next song.
+                normalizeFactor.value = Normalization.factor(effectiveDb, isLocal, normalizeAudio)
+                lastNormalizedMediaId = mediaId
+                lastNormalizedSetting = normalizeAudio
                 if (Unreleased.AUTOMIX) {
                     // AutoMix's stage scales the song playing by this as well, from the moment its
                     // row is written, as the volume does: not at the player's next event.
@@ -4397,6 +4454,9 @@ class MusicService : MediaLibraryService(),
                 }
             }
 
+            playbackData.audioConfig?.effectiveLoudnessDb
+                ?.takeIf { it.isFinite() && it in -60.0..40.0 }
+                ?.let { loudnessCache[mediaId] = it }
             database.query {
                 upsertFormatKeepingLoudness(
                     FormatEntity(
@@ -6440,6 +6500,18 @@ class MusicService : MediaLibraryService(),
 
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
         super.onMediaItemTransition(mediaItem, reason)
+        if (mediaItem != null) {
+            val mediaId = mediaItem.mediaId
+            val isLocal = mediaItem.metadata?.isLocal == true
+            val cachedDb = loudnessCache[mediaId]
+            if (!audioNormalizationEnabled || isLocal || cachedDb != null) {
+                normalizeFactor.value = Normalization.factor(cachedDb, isLocal, audioNormalizationEnabled)
+                lastNormalizedMediaId = mediaId
+                lastNormalizedSetting = audioNormalizationEnabled
+                applyVolumeOnMain()
+            }
+            preloadUpcomingLoudness()
+        }
         // The song the Recap's last song went in front of, come round by itself after it: from
         // where it was, before its listen opens, so that the listen carries on the one before.
         resumeAfterSlideIn?.let { (id, at) ->
@@ -8260,6 +8332,9 @@ class MusicService : MediaLibraryService(),
          * almost nothing reaches this branch. See the loudness repair scan in settings.
          */
         const val UNKNOWN_LOUDNESS_DB = 10f
+
+        /** Once a song has played past this point, ignore mid-song DB loudness updates to avoid sudden jumps. */
+        private const val MID_SONG_LOCK_MS = 1_500L
 
         const val ROOT = "root"
         const val SONG = "song"

@@ -2422,21 +2422,45 @@ object YTPlayerUtils {
      * the request. The caller decides what to do about each outcome.
      */
     suspend fun loudnessFor(videoId: String): LoudnessResult {
-        // hl=en for the same reason as playerResponseForMetadata. LoudnessRepair's batch is
-        // exactly the background work the back off exists to stop on a refused network.
-        val response = playerOverBestFamily { policy ->
-            YouTube.player(videoId, client = VISIONOS, hlOverride = "en", addressPolicy = policy)
-        }.noteThrottle()
-            .getOrElse { return LoudnessResult.Failed(it) }
+        // Try VISIONOS first, then fallback clients if VISIONOS is refused or omits audioConfig.
+        // Only treat a track as Unavailable when a client actually answered playabilityStatus OK
+        // without loudness data; otherwise report Failed so LoudnessRepair does not falsely report
+        // "Fixed 0 songs. N have no volume information on YouTube".
+        val clients = listOf(
+            VISIONOS,
+            YouTubeClient.VISIONOS_1_04,
+            YouTubeClient.VISIONOS_SAFARI,
+            IOS,
+            TRIAL_CLIENT,
+            ANDROID_VR_NO_AUTH,
+        )
+        var sawPlayableOk = false
+        var lastError: Throwable? = null
 
-        val db = response.playerConfig?.audioConfig?.effectiveLoudnessDb
-            ?: return LoudnessResult.Unavailable
+        for (client in clients) {
+            val response = playerOverBestFamily { policy ->
+                YouTube.player(videoId, client = client, hlOverride = "en", addressPolicy = policy)
+            }.noteThrottle()
+                .getOrElse {
+                    lastError = it
+                    continue
+                }
 
-        // Same sanity band the player applies. Observed range over 3178 real rows is -16.5 to
-        // +12.6, so anything outside this is not a loudness figure and must not be stored.
-        if (!db.isFinite() || db !in -60.0..40.0) return LoudnessResult.Unavailable
+            val db = response.playerConfig?.audioConfig?.effectiveLoudnessDb
+            if (db != null && db.isFinite() && db in -60.0..40.0) {
+                return LoudnessResult.Found(db)
+            }
 
-        return LoudnessResult.Found(db)
+            if (response.playabilityStatus.status == "OK") {
+                sawPlayableOk = true
+            } else {
+                lastError = IllegalStateException(
+                    "Client ${client.clientName} returned ${response.playabilityStatus.status}: ${response.playabilityStatus.reason.orEmpty()}"
+                )
+            }
+        }
+
+        return if (sawPlayableOk) LoudnessResult.Unavailable else LoudnessResult.Failed(lastError)
     }
 
     /** Prints what YouTube offered and what was taken. Debug only; four tiers, three outcomes. */

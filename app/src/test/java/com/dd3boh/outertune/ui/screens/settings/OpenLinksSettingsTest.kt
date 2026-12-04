@@ -148,8 +148,8 @@ class OpenLinksSettingsTest {
     @Test
     fun `each build names itself, so the title reads InterTune, InterTune Preview or InterTune Debug`() {
         fun name(folder: String) = Regex("""<string name="app_name">([^<]*)</string>""").find(File("src/$folder/res/values/app_name.xml").readText())!!.groupValues[1]
-        assertEquals("InterTune", name("main"))
-        assertEquals("InterTune Preview", name("preview"))
-        assertEquals("InterTune Debug", name("debug"))
+        assertEquals("InterTune Mod", name("main"))
+        assertEquals("InterTune Mod Preview", name("preview"))
+        assertEquals("InterTune Mod Debug", name("debug"))
     }
 }

@@ -49,7 +49,7 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "dev.skye.intertune"
+        applicationId = "io.github.menzukuri4762.intertune"
         minSdk = 24
         targetSdk = 36
         versionCode = 105

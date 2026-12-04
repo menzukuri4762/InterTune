@@ -1,3 +1,13 @@
+> [!NOTE]
+> **このフォークについて（[ItzSkyeYT/InterTune](https://github.com/ItzSkyeYT/InterTune) v0.13.1 ベース）**
+>
+> 本リポジトリは、上流 InterTune（`visionos-fix` ブランチ）に対して以下の修正を適用したフォークです。ビルド済みリリース APK は **[Releases](https://github.com/menzukuri4762/InterTune/releases)** からダウンロードできます。
+>
+> - **音量正規化の冒頭段差・再生中ジャンプの解消**（`MusicService.kt`）: `loudnessCache` と次曲プリロードにより曲切り替えと同時に正規化音量を即時反映し、再生開始 1.5 秒経過後の裏側 DB 再書き込みによる再生中の音量急変を抑止（設定のオン／オフ時は即時反映）。
+> - **音量修復（LoudnessRepair）のフォールバック強化**（`YTPlayerUtils.kt`）: `VISIONOS` 単体から `VISIONOS_1_04` / `VISIONOS_SAFARI` / `IOS` / `TRIAL_CLIENT` / `ANDROID_VR_NO_AUTH` へフォールバックし、`playabilityStatus.status == "OK"` 確認によってクライアント拒否・認証エラーを「音量情報なし」と誤判定する不具合を修正。
+> - **リリース APK ビルドワークフロー調整**（`.github/workflows/build_ot_release.yml`）: `cmake;3.31.6` の自動導入および `GITHUB_TOKEN` でのリリース作成に対応。
+> - ※ 公式版とは署名鍵が異なるため、初回のみ公式版をアンインストールしてから導入してください（次回以降は本フォークのリリース APK で上書き更新可能です）。
+
 > [!CAUTION]
 > From 2027, Google wants Android phones to install only apps from developers registered with it, even outside the Play Store. **[Keep Android Open](https://keepandroidopen.org/)**
 
